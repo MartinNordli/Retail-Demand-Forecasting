@@ -1,82 +1,170 @@
-# Store Sales — Time Series Forecasting
+# ForecastOps for Retail
 
-Solution for the Kaggle [Store Sales — Time Series Forecasting](https://www.kaggle.com/competitions/store-sales-time-series-forecasting) competition. The task is to predict daily sales for **33 product families** at **54 Corporación Favorita grocery stores in Ecuador** over a 16-day horizon (2017-08-16 → 2017-08-31), given history back to 2013-01-01.
+> **A production-style retail demand-planning platform built around a strong forecasting engine.**
 
-The metric is **RMSLE** — Root Mean Squared Logarithmic Error — which equally weights percentage errors across products of vastly different sales magnitudes.
+ForecastOps for Retail turns 4.5 years of grocery-chain sales history into a 15-day decision-support pipeline: per-(store, family) forecasts, structural exception flags, and (in the roadmap) replenishment recommendations and scenario simulations. The Kaggle [Store Sales — Time Series Forecasting](https://www.kaggle.com/competitions/store-sales-time-series-forecasting) dataset (54 Ecuadorian Corporación Favorita stores × 33 product families) is used as a stand-in for a mid-size grocery chain's history.
+
+The PRD lives in [`docs/PRD.md`](docs/PRD.md); the architecture sketch in [`docs/architecture.md`](docs/architecture.md).
+
+## Status
+
+| phase | scope | status |
+|---|---|---|
+| 1 | Product design — PRD, naming, scope, limitations | ✅ |
+| 2 | Forecasting engine + data/training pipeline + CLI + tests + saved model artefacts | ✅ |
+| 3 | Business layer (replenishment, scenario simulator, exception queue) + FastAPI | ✅ |
+| 4 | Streamlit user app (Forecast Explorer / Planner / Scenario / Risk pages) | ✅ |
+| 5 | MLOps (MLflow, Prefect, Evidently, Docker) | roadmap |
+
+This README documents Phases 1–4.
 
 ## Result
 
-**Public LB RMSLE: 0.39968** (CV: 0.3920 across three rolling 16-day folds).
+**Public LB RMSLE: 0.39968** (CV: 0.3920 across three rolling 16-day folds). Top public LB ≈ 0.37.
 
-Top public-LB scores cluster around 0.37; this solution lands in the 0.40 regime with a single LightGBM/XGBoost ensemble — no Prophet, no neural nets, no per-family models.
+| version | description | CV RMSLE | LB RMSLE |
+|---|---|---|---|
+| v0 | LGBM+XGB ensemble, broken lag features, 15-day val | ~0.388 | 0.44 |
+| v1 | leakage-fixed lags, native categoricals, 3-fold CV (June/July only), Tweedie head | 0.3837 | 0.40992 |
+| v2 | + lower LR, 5-seed bag, store-day promo count, days-since-store-open, custom RMSLE feval for Tweedie, August fold | 0.3920 | **0.39968** |
+
+The v0 → v1 jump came mostly from one bug fix in the lag pipeline. v1 → v2 came from lower learning rate, 5-seed bagging, and a CV fold positioned in August.
 
 ![Sales history with backtest window highlighted](outputs/00_history.png)
 
-## Approach in one paragraph
+## How to run
 
-A two-model gradient-boosted ensemble (LightGBM on `log1p(sales)` + XGBoost on `log1p(sales)`, weighted 0.90 / 0.10), trained on a feature matrix that combines lagged sales, lagged/leading promotions, store-day promo intensity, locale-aware holiday flags, out-of-fold historical means, and special-event flags (earthquake window, store-was-closed, days-since-store-open). Categoricals stay as `category` dtype so both libraries can use native categorical splits. The number of boosting rounds is chosen by averaging the early-stopping iteration over **three rolling 16-day CV folds** (one of them in August to track back-to-school seasonality), then inflated by 1.1× and used for a full retrain on all data with **5-seed bagging**.
+```bash
+# install (Python ≥ 3.11)
+python -m venv .venv && source .venv/bin/activate
+pip install -e .
 
-## Pipeline
+# place Kaggle data in data/  (train.csv, test.csv, stores.csv, oil.csv, holidays_events.csv, transactions.csv)
 
+# --- Phase 2: training & inference ---
+# full pipeline: CV → tune ensemble weights → 5-seed bagged retrain → save model bundle
+forecastops train    --config configs/default.yaml --output-dir models/v2/
+
+# predict from a saved bundle
+forecastops predict  --model-dir models/v2/ --output submission.csv
+
+# single-fold backtest with RMSLE breakdown per model head
+forecastops evaluate --config configs/default.yaml
+
+# --- Phase 3: business layer ---
+# per-pair recommended order quantity (uses synthetic inventory if --inventory omitted)
+forecastops replenish  --model-dir models/v2/ --output orders.csv
+
+# what-if forecast (Black Friday: promo×2.0 + demand×1.1)
+forecastops scenario   --model-dir models/v2/ --params configs/scenarios/black_friday.yaml --output scenario.csv
+
+# top-50 store-family pairs ranked by composite stockout risk
+forecastops exceptions --model-dir models/v2/ --top 50 --output exceptions.csv
+
+# expose the business layer over HTTP
+forecastops serve      --model-dir models/v2/ --port 8000
+# then:
+curl -s 'http://127.0.0.1:8000/forecast?store_nbr=1&family=GROCERY%20I'
+curl -s -X POST http://127.0.0.1:8000/scenario \
+     -H 'Content-Type: application/json' \
+     -d '{"name":"uplift","demand_uplift":1.2}'
+
+# --- Phase 4: demand-planner dashboard ---
+# in one terminal, run the API:
+forecastops serve      --model-dir models/v2/ --port 8000
+# in another, run the Streamlit app (defaults to http://127.0.0.1:8000):
+forecastops dashboard  --port 8501
+# override the API URL via env var:
+FORECASTOPS_API_URL=http://api.internal:8000 forecastops dashboard
+
+# --- maintenance ---
+pytest -q                               # 22 tests, ~6 min on cold cache
+python scripts/make_plots.py            # regenerate the figures in outputs/
 ```
-data/                  →  data_processing.preprocess(val_cutoff=...)
-                              uses feature_engineering.build_*  builders
-                              returns (train, test)  with category dtypes
 
-3-fold rolling CV      →  evaluate.make_rolling_folds(...)
-                              fold ends 2017-08-15, 2017-07-31, 2017-07-15
-                              each model is early-stopped per fold
+A small `configs/test_small.yaml` config overrides rounds and seeds for fast smoke runs.
 
-ensemble weight tune   →  grid-search (a,b,c) ∈ [0,1]³, sum=1
-                              chose 0.90 lgb_log + 0.00 lgb_tweedie + 0.10 xgb_log
+## Business layer
 
-full retrain           →  num_boost_round = round(mean(best_iter) × 1.1)
-                              5-seed bag for LGBM-log and XGB-log
+A demand planner consumes three things from the system: a **replenishment plan**, a **what-if scenario**, and an **exception queue**. All three are pure functions in `src/forecastops/business/`, exposed identically over the CLI and a small FastAPI surface. Full math + limitations in [`docs/business_layer.md`](docs/business_layer.md).
 
-post-processing        →  force pred=0 for (store,family) pairs that had
-                              zero sales every day in the trailing 60 days
-                              of train; clip negatives.
-```
+**Replenishment.** Standard inventory equation per (store, family): `recommended = max(0, forecast_lead_time_demand + safety_stock − on_hand − on_order)`, with `safety_stock = z(service_level) · √lead · σ_residual`. Pairs flagged by the structural-zero rule are forced to 0 regardless of inventory. Output rows carry a `reason_code` ∈ `{order, sufficient_stock, structural_zero}`.
+
+**Scenarios.** Two execution paths: knobs that *the model was trained on* (`promo_intensity`, `oil_stress`) take the **re-inference** path — mutate the feature matrix and re-run `predict()`. Knobs that are user-side adjustments (`demand_uplift`, `holiday_sensitivity`) take the **post-hoc multiplier** path. The split is intentional: it keeps the simulator honest about the model.
+
+**Exceptions.** Composite priority across four signals: total forecast volume, residual-std uncertainty, week-over-week change magnitude, and Gaussian stockout probability. Default weights `[0.2, 0.2, 0.2, 0.4]` favour stockout risk. Each row carries a `top_reason` label (the dominant component) so the queue is groupable in a UI.
+
+The synthetic inventory snapshot in [`data/sample_inventory.csv`](data/sample_inventory.csv) is the demo default — `on_hand = 14 × mean(daily sales over the last 30 days)`. Real users replace it via `--inventory my_inventory.csv` or the API payload.
+
+## Limitations & assumptions
+
+The PRD ([`docs/PRD.md`](docs/PRD.md)) is the canonical source. Headline list:
+
+- **No real inventory data.** Kaggle has no on-hand, on-order, cost, margin, supplier, or stockout fields. The synthetic snapshot is plausible but not real.
+- **Replenishment is a per-pair rule, not a policy.** No multi-echelon, joint replenishment, MOQ, or shelf-life constraints.
+- **Uncertainty proxy is Gaussian residuals.** A real quantile head would be more honest but doubles training time; deferred.
+- **No real-time scoring.** Batch only.
+- **Granularity is product-family, not SKU.**
+- **Promo lift is implicit.** `onpromotion` enters as a feature; we don't estimate a per-family elasticity.
+- **No auth on the API.** Single-tenant local demo; auth is a Phase 5 concern.
 
 ## Code layout
 
-| file | purpose |
-|---|---|
-| `data_processing.py` | `load_data()`, `preprocess(val_cutoff=…)` — orchestrates feature builders and merges |
-| `feature_engineering.py` | All feature builders (sales lags, promo, holidays, OOF means, special-event flags, store-day promo count, store age, zero-streak) |
-| `evaluate.py` | RMSLE, rolling-fold splitter, `cv_best_iter` helper |
-| `main.ipynb` | Thin orchestration notebook: load → CV → retrain → ensemble → submit |
-| `scripts/make_plots.py` | Generates the figures shown in this README |
-
-Run the full pipeline:
-```bash
-jupyter nbconvert --to notebook --execute main.ipynb \
-  --output main_executed.ipynb --ExecutePreprocessor.timeout=43200
 ```
+src/forecastops/        # production code (installed via `pip install -e .`)
+├── config.py           # YAML → dataclass
+├── cli.py              # `forecastops` console script (train | predict | evaluate | replenish | scenario | exceptions | serve)
+├── data/loader.py      # cached CSV loading
+├── features/
+│   ├── builders.py     # all feature builders (sales lags, promo, holidays, OOF means, special-event flags)
+│   └── pipeline.py     # preprocess() — load + assemble + categorical alignment
+├── training/
+│   ├── cv.py           # run_fold, run_cv → CvResult
+│   ├── weights.py      # grid-search ensemble weights → WeightTriple
+│   ├── retrain.py      # full retrain with 5-seed bagging → ModelBundle
+│   └── bundle.py       # ModelBundle.save / .load
+├── inference/
+│   ├── predict.py      # bag → ensemble → clip
+│   └── postprocess.py  # structural-zero rule
+├── evaluate/           # rmsle, rolling-fold splitter
+├── business/
+│   ├── uncertainty.py  # estimate_demand_std (cached per bundle)
+│   ├── inventory.py    # InventorySnapshot (load + synthesize)
+│   ├── replenishment.py# recommend_orders → OrderPlan
+│   ├── scenarios.py    # Scenario, apply_scenario
+│   └── exceptions.py   # prioritize → ExceptionTable
+└── api/
+    ├── app.py          # create_app(bundle_dir, data_dir)
+    ├── schemas.py      # Pydantic v2 request/response models
+    └── routes.py       # /healthz, /forecast, /replenish, /scenario, /exceptions
 
-Regenerate the plots:
-```bash
-python scripts/make_plots.py
+configs/                # default.yaml + business.yaml + test_small.yaml + scenarios/*.yaml
+docs/                   # PRD.md, architecture.md, business_layer.md
+notebooks/              # main.ipynb (orchestration demo), eda.ipynb (exploratory)
+scripts/make_plots.py   # regenerate the figures in outputs/
+tests/                  # pytest, 22 tests
+data_processing.py, feature_engineering.py, evaluate.py
+                        # legacy import shims, re-exporting from forecastops.*
 ```
 
 ## Features
 
 ### Sales lags (horizon-safe)
 
-The competition's 16-day horizon means a 7-day lag of the last test day reaches *into* the test window itself, where actual sales are unknown. Many beginner pipelines silently fill these gaps with zeros — the model then reads "this product hasn't sold in a week" for half the test horizon. We avoid this entirely by using **lags ≥ 16 days only**: `sales_lag_{16,21,28,35,56}` plus `sales_roll_mean_s16_w7`, `sales_roll_mean_s16_w28`, and matching std rollings. Every lookup lands in known train history; weekly seasonality survives because sales 16 days ago is on the same weekday as today.
+The competition's 16-day horizon means a 7-day lag of the last test day reaches *into* the test window itself, where actual sales are unknown. We avoid this by using **lags ≥ 16 days only**: `sales_lag_{16,21,28,35,56}` plus shifted rolling means `sales_roll_mean_s16_w7`, `sales_roll_mean_s16_w28`, and matching std rollings. Every lookup lands in known train history; weekly seasonality survives because sales 16 days ago is on the same weekday as today.
 
 ### Promotions
 
-`onpromotion_lag_{7,14,28}`, `onpromotion_lead_{1,7}` (test promos are observable, so leads are legal), `onpromotion_roll_{7,28}`, plus a store-day total `store_day_promo_count` summed across all 33 families. The store-wide total captures situations where the whole store is on promotion in a way that family-level flags do not.
+`onpromotion_lag_{7,14,28}`, `onpromotion_lead_{1,7}` (test promos are observable, leads are legal), `onpromotion_roll_{7,28}`, plus a store-day total `store_day_promo_count` summed across all 33 families.
 
 ### Holidays — locale-aware with transferred semantics
 
-Holidays are first mapped to the stores they actually apply to:
+Holidays are mapped to the stores they actually apply to:
 - `National` → all stores
 - `Regional` → stores whose `state` matches the holiday's `locale_name`
 - `Local` → stores whose `city` matches the holiday's `locale_name`
 
-`transferred=True` rows are *not* active (the holiday was moved to a different date), but `Transfer`-type rows naming the actual observed date *are*. `Bridge` and `Additional` add to the holiday flag; `Work Day` is recorded as `is_workday_override` (cancels the weekend-rest assumption). The output also carries `days_to_holiday`, `days_since_holiday`, and `is_holiday_eve`.
+`transferred=True` rows are *not* active (the holiday was moved); the matching `Transfer`-type row naming the actual observed date *is* active. `Bridge` and `Additional` add to `is_holiday`; `Work Day` is recorded as `is_workday_override`. Output also carries `days_to_holiday`, `days_since_holiday`, `is_holiday_eve`.
 
 ### Out-of-fold historical means
 
@@ -87,18 +175,18 @@ For each fold, sales means are computed using only rows with `date < val_cutoff`
 
 ### Special-event flags
 
-- `is_earthquake_window` — date ∈ [2016-04-16, 2016-05-15]; this is the "Terremoto Manabí" donation-driven sales spike.
-- `store_was_closed` — 1 if the entire store had zero sales that day in train (catches isolated outages).
+- `is_earthquake_window` — date ∈ [2016-04-16, 2016-05-15]; the "Terremoto Manabí" donation-driven sales spike.
+- `store_was_closed` — 1 if the entire store had zero sales that day in train.
 - `days_since_store_open` — handles late-opening stores (notably store 52, opened April 2017).
 - `family_zero_streak_30` — count of zero-sales days in the trailing 30 days for that store-family.
 
 ### Calendar
 
-`day_of_week`, `month`, `day_of_year`, `is_payday` (15th, 16th, 30th, 31st, 1st), `days_since_start`, plus oil features `dcoilwtico`, `oil_7d`, `oil_30d`, `oil_momentum` (gap-filled & rolling-averaged from `oil.csv`).
+`day_of_week`, `month`, `day_of_year`, `is_payday` (15th, 16th, 30th, 31st, 1st), `days_since_start`, plus oil features `dcoilwtico`, `oil_7d`, `oil_30d`, `oil_momentum`.
 
 ## Validation strategy
 
-Three rolling 16-day folds, each with its own early-stopping pass:
+Three rolling 16-day folds with per-fold early stopping. One fold (val = 2017-07-31 → 2017-08-15) sits inside August so back-to-school seasonality is visible to the CV signal.
 
 | fold | val window | LGBM-log | XGB-log | LGBM-Tweedie |
 |---|---|---|---|---|
@@ -106,80 +194,48 @@ Three rolling 16-day folds, each with its own early-stopping pass:
 | 2 | 2017-07-16 → 2017-07-31 | 0.3900 | 0.3928 | 0.4010 |
 | 3 | 2017-06-30 → 2017-07-15 | 0.3818 | 0.3829 | 0.4567 |
 
-Fold 1 is intentionally placed in August so back-to-school seasonality (a major contributor to test-period error) is represented in the CV signal. Fold 1 is consistently 0.01–0.02 RMSLE harder than the others.
-
-The weighted ensemble's CV RMSLE is **0.3920**; LB came in at **0.39968**, a tight 0.01 gap.
-
-The Tweedie head is kept in the codebase but receives weight 0 — even with `tweedie_variance_power=1.2` and a custom RMSLE eval driving early stopping, it lags LGBM-log by 0.01–0.07 across folds. We keep it in case future feature additions change that.
+Pooled CV RMSLE 0.3920. Best ensemble weights chosen on CV: 0.90 LGBM-log + 0.00 LGBM-Tweedie + 0.10 XGB-log. The Tweedie head is kept in the codebase but currently receives weight 0; we keep it in case future feature additions change that.
 
 ## Visualizations
 
 ### Daily total sales — held-out backtest
 
-A single-fold backtest on the last 16 days of training (2017-07-31 → 2017-08-15, identical to CV fold 1) shows the model tracking total daily sales with the right shape — weekly cycle visible, payday and weekend effects in the right places. RMSLE on this window is 0.4009.
+A single-fold backtest on the last 16 days of training (2017-07-31 → 2017-08-15, identical to CV fold 1). RMSLE on this window is 0.4009.
 
 ![Daily predicted vs actual](outputs/01_daily_predicted_vs_actual.png)
 
 ### RMSLE per product family
 
-Some families are intrinsically harder than others. `BOOKS`, `BABY CARE`, and `HOME APPLIANCES` are sparse-selling and noisy; `GROCERY I` and `BEVERAGES` carry most of the volume but are also more predictable. The dashed line is the overall RMSLE.
+`BOOKS`, `BABY CARE`, and `HOME APPLIANCES` are sparse and noisy; `GROCERY I` and `BEVERAGES` carry most of the volume but are also more predictable.
 
 ![Per-family RMSLE](outputs/02_per_family_rmsle.png)
 
-### Predicted vs actual on log-scale
-
-For every non-zero `(store, family, date)` row in the backtest. A perfect model would lie on the red diagonal. The cloud is tightly centered along the diagonal across four orders of magnitude — no systematic over- or under-prediction at any scale.
+### Predicted vs actual (log1p)
 
 ![Predicted vs actual](outputs/03_scatter_log1p.png)
 
 ### Per-store mean log-residual
 
-Mean of `log1p(pred) − log1p(actual)` per store on the backtest window. Stores above zero are over-predicted on average, below zero under-predicted. The chart is the diagnostic to look at when investigating LB-vs-CV gaps — a store with a consistent positive or negative bias is a candidate for store-specific feature work.
+The diagnostic to look at when investigating LB-vs-CV gaps.
 
 ![Per-store residual](outputs/04_per_store_residual.png)
 
-## Hyperparameters
+## Demand-planner dashboard (Phase 4)
 
-```python
-LGB_LOG_PARAMS = {
-    'objective': 'regression', 'metric': 'rmse',
-    'learning_rate': 0.015,
-    'num_leaves': 127, 'min_child_samples': 50,
-    'subsample': 0.8, 'subsample_freq': 1, 'colsample_bytree': 0.8,
-    'reg_alpha': 0.1, 'reg_lambda': 0.1, 'verbose': -1,
-}
-XGB_PARAMS = {
-    'n_estimators': 12000, 'learning_rate': 0.015, 'max_depth': 8,
-    'subsample': 0.8, 'colsample_bytree': 0.8,
-    'reg_alpha': 0.1, 'reg_lambda': 0.1,
-    'tree_method': 'hist', 'enable_categorical': True,
-    'eval_metric': 'rmse', 'early_stopping_rounds': 150,
-}
-SEEDS = [11, 23, 47, 91, 137]   # for retrain-time bagging
-```
+A Streamlit multipage app consumes the FastAPI surface from Phase 3 over HTTP. Two terminals: one running `forecastops serve` (the API), one running `forecastops dashboard` (the UI). The dashboard reads the API URL from `FORECASTOPS_API_URL` (default `http://127.0.0.1:8000`).
 
-Both models use a `num_boost_round` of `round(mean(fold_best_iter) × 1.1)` from the CV pass.
+Pages:
 
-## Score history
+- **Home** — four KPI tiles (15-day total forecast, top-10 max risk, last-run CV RMSLE from the saved bundle, open recommendations), daily-total chart, and links to the four detail pages.
+- **Forecast Explorer** — pick a `(store, family)`, see the 15-day curve plus a 7-day rolling overlay; weekday-vs-weekend summary.
+- **Replenishment Planner** — adjust lead time and service level, optionally upload an inventory CSV; histogram of days-of-cover, top-20 recommended orders, and a downloadable plan.
+- **Scenario Simulator** — knobs for `promo_intensity`, `demand_uplift`, `holiday_sensitivity`, `oil_stress`, with three YAML presets (`black_friday`, `easter_week`, `oil_shock`). Submit form runs `/scenario` and overlays baseline vs scenario.
+- **Risk & Exceptions** — top-N queue with live-normalised weight sliders, score-component breakdown, downloadable CSV.
 
-| version | description | CV RMSLE | LB RMSLE |
-|---|---|---|---|
-| v0 | baseline LGBM+XGB ensemble (one-hots, broken lag features, 15-day val) | ~0.388 | 0.44 |
-| v1 | leakage-fixed lags, native categoricals, 3-fold CV (June/July only), Tweedie head | 0.3837 | 0.40992 |
-| v2 | + lower LR, 5-seed bag, store-day promo count, days-since-store-open, custom RMSLE feval for Tweedie, August fold | 0.3920 | **0.39968** |
+Code lives in `streamlit_app/` (not part of the installed package — repo-only). `streamlit_app/lib/api_client.py` is the only HTTP boundary; the pages do no recomputation of forecasts.
 
-The v0 → v1 jump came mostly from one bug fix: the original lag pipeline silently zeroed out lag features for half the test rows. The v1 → v2 jump is genuine modelling work (lower LR + bagging) plus better-aligned validation (the August fold).
+## Roadmap (Phase 5)
 
-## Reproducing
+- **Phase 5 — MLOps.** MLflow tracking & model registry; Prefect schedules for daily retrain + scoring; Evidently drift reports on inputs and outputs; Docker image; auth on the API; structured logging.
 
-```bash
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-# place the kaggle data in data/  (train.csv, test.csv, stores.csv,
-# oil.csv, holidays_events.csv, transactions.csv)
-jupyter nbconvert --to notebook --execute main.ipynb \
-  --output main_executed.ipynb --ExecutePreprocessor.timeout=43200
-# submission.csv is written to the project root.
-```
-
-Runtime on a single 2024-era laptop: ~5 hours for the full CV + 5-seed bagged retrain.
+See [`docs/architecture.md`](docs/architecture.md) for the 6-layer overview.

@@ -1,0 +1,7 @@
+# "What if every promo line on the planner doubles in intensity AND we get
+# a generic 10% demand boost from foot traffic?"
+name: black_friday
+promo_intensity: 2.0
+demand_uplift: 1.1
+holiday_sensitivity: 1.0
+oil_stress: 1.0

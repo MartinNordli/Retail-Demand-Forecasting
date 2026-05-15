@@ -1,0 +1,6 @@
+# "What if Easter pulls 30% more traffic than the model expects?"
+name: easter_week
+promo_intensity: 1.0
+demand_uplift: 1.0
+holiday_sensitivity: 1.3
+oil_stress: 1.0

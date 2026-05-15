@@ -1,0 +1,13 @@
+# Business-layer defaults. Loaded on top of configs/default.yaml when the
+# config file's `business:` block points here (or defaults are used).
+
+service_level: 0.95
+lead_time_days_default: 3
+days_of_cover_default: 14
+structural_zero_window_days: 60
+
+priority_weights:
+  volume: 0.2
+  uncertainty: 0.2
+  wow_change: 0.2
+  stockout_risk: 0.4

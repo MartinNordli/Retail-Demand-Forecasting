@@ -1,3 +1,53 @@
-__pycache__
-.venv
-data
+# --- Python ------------------------------------------------------------------
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+
+# --- Virtualenv --------------------------------------------------------------
+.venv/
+
+# --- Notebooks ---------------------------------------------------------------
+.ipynb_checkpoints/
+main_executed.ipynb
+
+# --- Data --------------------------------------------------------------------
+# Pattern note: `data/*` (not `data/`) is what allows the `!`-negation
+# below — git cannot re-include a file whose parent directory is excluded.
+data/*
+!data/sample_inventory.csv
+Ja.pdf
+
+# --- Model artefacts ---------------------------------------------------------
+models/
+*.pkl
+
+# --- Phase 3 CLI outputs (generated in repo root by `forecastops ...`) -------
+/orders.csv
+/scenario.csv
+/exceptions.csv
+
+# --- Phase 4 dashboard -------------------------------------------------------
+.streamlit/
+
+# --- Phase 5 MLOps (placeholder — populated as we add tooling) ---------------
+mlruns/
+*.log
+
+# --- Env / secrets -----------------------------------------------------------
+.env
+.env.*
+
+# --- IDE / editors -----------------------------------------------------------
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# --- macOS -------------------------------------------------------------------
+.DS_Store

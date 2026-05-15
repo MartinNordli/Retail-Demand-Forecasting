@@ -1,0 +1,70 @@
+# Default training/inference config for ForecastOps for Retail.
+# Single source of truth — every magic number that used to live in the notebook
+# or as a hardcoded default in the .py modules now flows from here.
+
+paths:
+  data_dir: data/
+  models_dir: models/
+  outputs_dir: outputs/
+  submission_path: submission.csv
+
+horizon_days: 16
+seeds: [11, 23, 47, 91, 137]
+log_level: INFO
+
+cv:
+  fold_ends: ["2017-08-15", "2017-07-31", "2017-07-15"]
+  best_iter_inflate: 1.1
+
+features:
+  sales_lags: [16, 21, 28, 35, 56]
+  sales_rolling_specs: [[16, 7], [16, 28]]
+  promo_lags: [7, 14, 28]
+  promo_leads: [1, 7]
+  promo_rolling_windows: [7, 28]
+  zero_streak_window: 30
+  earthquake_window: ["2016-04-16", "2016-05-15"]
+  payday_days_of_month: [15, 16, 30, 31, 1]
+
+models:
+  lgb_log:
+    learning_rate: 0.015
+    num_leaves: 127
+    min_child_samples: 50
+    subsample: 0.8
+    subsample_freq: 1
+    colsample_bytree: 0.8
+    reg_alpha: 0.1
+    reg_lambda: 0.1
+    num_boost_round: 16000
+    early_stopping_rounds: 150
+  lgb_tweedie:
+    tweedie_variance_power: 1.2
+    learning_rate: 0.015
+    num_leaves: 127
+    min_child_samples: 50
+    subsample: 0.8
+    subsample_freq: 1
+    colsample_bytree: 0.8
+    reg_alpha: 0.1
+    reg_lambda: 0.1
+    num_boost_round: 16000
+    early_stopping_rounds: 150
+  xgb_log:
+    learning_rate: 0.015
+    max_depth: 8
+    subsample: 0.8
+    colsample_bytree: 0.8
+    reg_alpha: 0.1
+    reg_lambda: 0.1
+    n_estimators: 12000
+    early_stopping_rounds: 150
+    tree_method: hist
+
+postprocess:
+  structural_zero_window_days: 60
+
+ensemble:
+  weight_grid_step: 0.05
+
+business: configs/business.yaml

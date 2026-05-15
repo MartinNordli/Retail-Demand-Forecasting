@@ -1,0 +1,7 @@
+# "What if oil price drops 30% and the resulting consumer-confidence shift
+# changes the model's response surface?"
+name: oil_shock
+promo_intensity: 1.0
+demand_uplift: 1.0
+holiday_sensitivity: 1.0
+oil_stress: 0.7

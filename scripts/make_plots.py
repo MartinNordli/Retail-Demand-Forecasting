@@ -7,28 +7,15 @@ figures into ``outputs/``.
 
 from __future__ import annotations
 
-import importlib
-import sys
 from pathlib import Path
-
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import lightgbm as lgb
 
-import data_processing
-import feature_engineering
-import evaluate
-
-importlib.reload(feature_engineering)
-importlib.reload(data_processing)
-importlib.reload(evaluate)
-
-from data_processing import preprocess, CATEGORICAL_COLUMNS  # noqa: E402
-from evaluate import rmsle  # noqa: E402
+from forecastops.features.pipeline import preprocess, CATEGORICAL_COLUMNS
+from forecastops.evaluate.metrics import rmsle
 
 
 OUT = Path(__file__).resolve().parent.parent / "outputs"
