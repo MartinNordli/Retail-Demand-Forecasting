@@ -8,6 +8,7 @@ dist/
 .coverage
 htmlcov/
 .tox/
+submission.csv
 
 # --- Virtualenv --------------------------------------------------------------
 .venv/
