@@ -10,17 +10,6 @@ ForecastOps for Retail turns 4.5 years of grocery-chain sales history into a 15-
 
 The PRD lives in [`docs/PRD.md`](docs/PRD.md); the architecture sketch in [`docs/architecture.md`](docs/architecture.md).
 
-## Status
-
-| phase | scope | status |
-| --- | --- | --- |
-| 1 | Product design — PRD, naming, scope, limitations | ✅ |
-| 2 | Forecasting engine + data/training pipeline + CLI + tests + saved model artefacts | ✅ |
-| 3 | Business layer (replenishment, scenario simulator, exception queue) + FastAPI | ✅ |
-| 4 | Streamlit user app (Forecast Explorer / Planner / Scenario / Risk pages) | ✅ |
-| 5 | MLOps (MLflow, Prefect, Evidently, Docker) | roadmap |
-
-This README documents Phases 1–4.
 
 ## Result
 
@@ -264,8 +253,8 @@ Top-N priority queue ranked by a composite score across four signals (volume, un
 
 ![Risk & Exceptions — priority queue](docs/screenshots/RiskAndExceptions.png)
 
-## Roadmap (Phase 5)
+## Next phase
 
-- **Phase 5 — MLOps.** MLflow tracking & model registry; Prefect schedules for daily retrain + scoring; Evidently drift reports on inputs and outputs; Docker image; auth on the API; structured logging.
+- **Next Phase — MLOps.** MLflow tracking & model registry; Prefect schedules for daily retrain + scoring; Evidently drift reports on inputs and outputs; Docker image; auth on the API; structured logging.
 
 See [`docs/architecture.md`](docs/architecture.md) for the 6-layer overview.
