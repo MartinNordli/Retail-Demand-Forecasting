@@ -2,14 +2,18 @@
 
 > **A production-style retail demand-planning platform built around a strong forecasting engine.**
 
-ForecastOps for Retail turns 4.5 years of grocery-chain sales history into a 15-day decision-support pipeline: per-(store, family) forecasts, structural exception flags, and (in the roadmap) replenishment recommendations and scenario simulations. The Kaggle [Store Sales — Time Series Forecasting](https://www.kaggle.com/competitions/store-sales-time-series-forecasting) dataset (54 Ecuadorian Corporación Favorita stores × 33 product families) is used as a stand-in for a mid-size grocery chain's history.
+![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)
+![Tests](https://img.shields.io/badge/tests-22%20passing-brightgreen.svg)
+![Status](https://img.shields.io/badge/phase-4%2F5-blue.svg)
+
+ForecastOps for Retail turns 4.5 years of grocery-chain sales history into a 15-day decision-support pipeline: per-(store, family) forecasts, structural exception flags, replenishment recommendations, and scenario simulations. The Kaggle [Store Sales — Time Series Forecasting](https://www.kaggle.com/competitions/store-sales-time-series-forecasting) dataset (54 Ecuadorian Corporación Favorita stores × 33 product families) is used as a stand-in for a mid-size grocery chain's history.
 
 The PRD lives in [`docs/PRD.md`](docs/PRD.md); the architecture sketch in [`docs/architecture.md`](docs/architecture.md).
 
 ## Status
 
 | phase | scope | status |
-|---|---|---|
+| --- | --- | --- |
 | 1 | Product design — PRD, naming, scope, limitations | ✅ |
 | 2 | Forecasting engine + data/training pipeline + CLI + tests + saved model artefacts | ✅ |
 | 3 | Business layer (replenishment, scenario simulator, exception queue) + FastAPI | ✅ |
@@ -20,10 +24,10 @@ This README documents Phases 1–4.
 
 ## Result
 
-**Public LB RMSLE: 0.39968** (CV: 0.3920 across three rolling 16-day folds). Top public LB ≈ 0.37.
+**0.39968 public LB RMSLE** (CV: 0.3920 across three rolling 16-day folds). Top public LB ≈ 0.37.
 
 | version | description | CV RMSLE | LB RMSLE |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | v0 | LGBM+XGB ensemble, broken lag features, 15-day val | ~0.388 | 0.44 |
 | v1 | leakage-fixed lags, native categoricals, 3-fold CV (June/July only), Tweedie head | 0.3837 | 0.40992 |
 | v2 | + lower LR, 5-seed bag, store-day promo count, days-since-store-open, custom RMSLE feval for Tweedie, August fold | 0.3920 | **0.39968** |
@@ -31,6 +35,8 @@ This README documents Phases 1–4.
 The v0 → v1 jump came mostly from one bug fix in the lag pipeline. v1 → v2 came from lower learning rate, 5-seed bagging, and a CV fold positioned in August.
 
 ![Sales history with backtest window highlighted](outputs/00_history.png)
+
+**ML highlights** (full detail in [Features](#features)): horizon-safe lags (≥16 days only, so 16-day forecasts never reach into unknown test sales while weekly seasonality survives); locale-aware holidays with correct `transferred`/`Transfer` semantics; out-of-fold historical means; explicit special-event flags (2016 earthquake window, store-open dates, family zero-streaks).
 
 ## How to run
 
@@ -84,30 +90,6 @@ python scripts/make_plots.py            # regenerate the figures in outputs/
 
 A small `configs/test_small.yaml` config overrides rounds and seeds for fast smoke runs.
 
-## Business layer
-
-A demand planner consumes three things from the system: a **replenishment plan**, a **what-if scenario**, and an **exception queue**. All three are pure functions in `src/forecastops/business/`, exposed identically over the CLI and a small FastAPI surface. Full math + limitations in [`docs/business_layer.md`](docs/business_layer.md).
-
-**Replenishment.** Standard inventory equation per (store, family): `recommended = max(0, forecast_lead_time_demand + safety_stock − on_hand − on_order)`, with `safety_stock = z(service_level) · √lead · σ_residual`. Pairs flagged by the structural-zero rule are forced to 0 regardless of inventory. Output rows carry a `reason_code` ∈ `{order, sufficient_stock, structural_zero}`.
-
-**Scenarios.** Two execution paths: knobs that *the model was trained on* (`promo_intensity`, `oil_stress`) take the **re-inference** path — mutate the feature matrix and re-run `predict()`. Knobs that are user-side adjustments (`demand_uplift`, `holiday_sensitivity`) take the **post-hoc multiplier** path. The split is intentional: it keeps the simulator honest about the model.
-
-**Exceptions.** Composite priority across four signals: total forecast volume, residual-std uncertainty, week-over-week change magnitude, and Gaussian stockout probability. Default weights `[0.2, 0.2, 0.2, 0.4]` favour stockout risk. Each row carries a `top_reason` label (the dominant component) so the queue is groupable in a UI.
-
-The synthetic inventory snapshot in [`data/sample_inventory.csv`](data/sample_inventory.csv) is the demo default — `on_hand = 14 × mean(daily sales over the last 30 days)`. Real users replace it via `--inventory my_inventory.csv` or the API payload.
-
-## Limitations & assumptions
-
-The PRD ([`docs/PRD.md`](docs/PRD.md)) is the canonical source. Headline list:
-
-- **No real inventory data.** Kaggle has no on-hand, on-order, cost, margin, supplier, or stockout fields. The synthetic snapshot is plausible but not real.
-- **Replenishment is a per-pair rule, not a policy.** No multi-echelon, joint replenishment, MOQ, or shelf-life constraints.
-- **Uncertainty proxy is Gaussian residuals.** A real quantile head would be more honest but doubles training time; deferred.
-- **No real-time scoring.** Batch only.
-- **Granularity is product-family, not SKU.**
-- **Promo lift is implicit.** `onpromotion` enters as a feature; we don't estimate a per-family elasticity.
-- **No auth on the API.** Single-tenant local demo; auth is a Phase 5 concern.
-
 ## Code layout
 
 ```
@@ -147,6 +129,30 @@ data_processing.py, feature_engineering.py, evaluate.py
                         # legacy import shims, re-exporting from forecastops.*
 ```
 
+## Business layer
+
+A demand planner consumes three things from the system: a **replenishment plan**, a **what-if scenario**, and an **exception queue**. All three are pure functions in `src/forecastops/business/`, exposed identically over the CLI and a small FastAPI surface. Full math + limitations in [`docs/business_layer.md`](docs/business_layer.md).
+
+**Replenishment.** Standard inventory equation per (store, family): `recommended = max(0, forecast_lead_time_demand + safety_stock − on_hand − on_order)`, with `safety_stock = z(service_level) · √lead · σ_residual`. Pairs flagged by the structural-zero rule are forced to 0 regardless of inventory. Output rows carry a `reason_code` ∈ `{order, sufficient_stock, structural_zero}`.
+
+**Scenarios.** Two execution paths: knobs that *the model was trained on* (`promo_intensity`, `oil_stress`) take the **re-inference** path — mutate the feature matrix and re-run `predict()`. Knobs that are user-side adjustments (`demand_uplift`, `holiday_sensitivity`) take the **post-hoc multiplier** path. The split is intentional: it keeps the simulator honest about the model.
+
+**Exceptions.** Composite priority across four signals: total forecast volume, residual-std uncertainty, week-over-week change magnitude, and Gaussian stockout probability. Default weights `[0.2, 0.2, 0.2, 0.4]` favour stockout risk. Each row carries a `top_reason` label (the dominant component) so the queue is groupable in a UI.
+
+The synthetic inventory snapshot in [`data/sample_inventory.csv`](data/sample_inventory.csv) is the demo default — `on_hand = 14 × mean(daily sales over the last 30 days)`. Real users replace it via `--inventory my_inventory.csv` or the API payload.
+
+## Limitations & assumptions
+
+The PRD ([`docs/PRD.md`](docs/PRD.md)) is the canonical source. Headline list:
+
+- **No real inventory data.** Kaggle has no on-hand, on-order, cost, margin, supplier, or stockout fields. The synthetic snapshot is plausible but not real.
+- **Replenishment is a per-pair rule, not a policy.** No multi-echelon, joint replenishment, MOQ, or shelf-life constraints.
+- **Uncertainty proxy is Gaussian residuals.** A real quantile head would be more honest but doubles training time; deferred.
+- **No real-time scoring.** Batch only.
+- **Granularity is product-family, not SKU.**
+- **Promo lift is implicit.** `onpromotion` enters as a feature; we don't estimate a per-family elasticity.
+- **No auth on the API.** Single-tenant local demo; auth is a Phase 5 concern.
+
 ## Features
 
 ### Sales lags (horizon-safe)
@@ -160,6 +166,7 @@ The competition's 16-day horizon means a 7-day lag of the last test day reaches 
 ### Holidays — locale-aware with transferred semantics
 
 Holidays are mapped to the stores they actually apply to:
+
 - `National` → all stores
 - `Regional` → stores whose `state` matches the holiday's `locale_name`
 - `Local` → stores whose `city` matches the holiday's `locale_name`
@@ -169,6 +176,7 @@ Holidays are mapped to the stores they actually apply to:
 ### Out-of-fold historical means
 
 For each fold, sales means are computed using only rows with `date < val_cutoff`:
+
 - `sf_dow_mean` — store × family × day-of-week
 - `sf_month_mean` — store × family × month
 - `family_month_mean` — family × month (cold-start fallback)
@@ -189,7 +197,7 @@ For each fold, sales means are computed using only rows with `date < val_cutoff`
 Three rolling 16-day folds with per-fold early stopping. One fold (val = 2017-07-31 → 2017-08-15) sits inside August so back-to-school seasonality is visible to the CV signal.
 
 | fold | val window | LGBM-log | XGB-log | LGBM-Tweedie |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | 1 | 2017-07-31 → 2017-08-15 | **0.4038** | 0.4089 | 0.4754 |
 | 2 | 2017-07-16 → 2017-07-31 | 0.3900 | 0.3928 | 0.4010 |
 | 3 | 2017-06-30 → 2017-07-15 | 0.3818 | 0.3829 | 0.4567 |
@@ -224,15 +232,37 @@ The diagnostic to look at when investigating LB-vs-CV gaps.
 
 A Streamlit multipage app consumes the FastAPI surface from Phase 3 over HTTP. Two terminals: one running `forecastops serve` (the API), one running `forecastops dashboard` (the UI). The dashboard reads the API URL from `FORECASTOPS_API_URL` (default `http://127.0.0.1:8000`).
 
-Pages:
-
-- **Home** — four KPI tiles (15-day total forecast, top-10 max risk, last-run CV RMSLE from the saved bundle, open recommendations), daily-total chart, and links to the four detail pages.
-- **Forecast Explorer** — pick a `(store, family)`, see the 15-day curve plus a 7-day rolling overlay; weekday-vs-weekend summary.
-- **Replenishment Planner** — adjust lead time and service level, optionally upload an inventory CSV; histogram of days-of-cover, top-20 recommended orders, and a downloadable plan.
-- **Scenario Simulator** — knobs for `promo_intensity`, `demand_uplift`, `holiday_sensitivity`, `oil_stress`, with three YAML presets (`black_friday`, `easter_week`, `oil_shock`). Submit form runs `/scenario` and overlays baseline vs scenario.
-- **Risk & Exceptions** — top-N queue with live-normalised weight sliders, score-component breakdown, downloadable CSV.
-
 Code lives in `streamlit_app/` (not part of the installed package — repo-only). `streamlit_app/lib/api_client.py` is the only HTTP boundary; the pages do no recomputation of forecasts.
+
+### Home
+
+Four KPI tiles (15-day total forecast, top risk score, last-run CV RMSLE from the saved bundle, open recommendations), a daily-total chart, a "Next priority" action panel showing the top-ranked store-family pair, and a tabbed replenishment table (Orders / Sufficient stock / Structural zero).
+
+![Home — overview](docs/screenshots/Homepage.png)
+
+### Forecast Explorer
+
+Pick a `(store, family)` in the right action panel; the page shows the 15-day forecast curve (orange) with a 7-day rolling overlay (blue). The KPI strip surfaces total units, daily mean, peak day, and weekday/weekend split. Bottom tabs group the data by daily breakdown, weekday aggregations, and weekday-vs-weekend summary.
+
+![Forecast Explorer — per-pair curve](docs/screenshots/ForecastExplorer.png)
+
+### Replenishment Planner
+
+Adjust lead time and service level in the right action panel; optionally upload a real inventory CSV. The histogram shows days-of-cover after order coloured by `reason_code` (orange = order, blue = sufficient, grey = structural zero). Bottom tabs split the full plan by reason_code with per-tab CSV download.
+
+![Replenishment Planner — order plan](docs/screenshots/ReplenishmentPlanner.png)
+
+### Scenario Simulator
+
+Four what-if knobs (`promo_intensity`, `demand_uplift`, `holiday_sensitivity`, `oil_stress`) with three YAML presets (`black_friday`, `easter_week`, `oil_shock`). Submitting the form calls `/scenario` and overlays baseline (blue dotted) vs scenario (orange filled). KPIs report baseline total, scenario total, delta-percent, and scenario peak day.
+
+![Scenario Simulator — baseline vs scenario](docs/screenshots/ScenarioSimulator.png)
+
+### Risk & Exceptions
+
+Top-N priority queue ranked by a composite score across four signals (volume, uncertainty, week-over-week change, stockout risk). Live-normalised weight sliders re-rank the queue in real time. The horizontal bar chart colours each pair by its dominant `top_reason`; bottom tabs group the queue by reason for drill-down.
+
+![Risk & Exceptions — priority queue](docs/screenshots/RiskAndExceptions.png)
 
 ## Roadmap (Phase 5)
 
